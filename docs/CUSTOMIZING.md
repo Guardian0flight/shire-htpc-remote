@@ -78,6 +78,9 @@ Everything in `src/ui_config.h` is a plain setting with a comment:
 - **Titles and labels**: page titles about 12 letters, button labels about 6.
 - **Brightness and sleep**: `SCREEN_BRIGHTNESS` (0-255), dim level, and seconds before
   dimming / switching the screen off.
+- **`REST_AFTER_MIN`**: minutes with no touch, no switch and no movement before the remote
+  goes into deep rest to save the battery (default 20). A touch or any switch wakes it in a
+  few seconds. `0` turns deep rest off.
 - **`PAGE_WRAP_SLIDE_MS`**: how long the slide takes when you swipe past the last page.
 
 ## 3. Change the macro buttons (no code needed)
@@ -113,8 +116,12 @@ A macro that is a single `key:` or `media:` step can be **held** like a real key
   `src/ui_widgets.cpp` (`make_page_title`, `make_oak_button`, round doors).
 - **Swipe-pad feel**: the constants at the top of `src/ui_dpad.cpp` (`STEP_PX` = finger travel
   per arrow press, repeat delay and rate).
-- **Air-mouse feel**: speed and axis directions can be changed live over USB serial with
-  `speed N`, `swap`, `invx`, `invy` (115200 baud), and are remembered.
+- **Air-mouse feel**: the pointer directions are learned by **Workshop → Pointer** (the
+  calibration). Speed and directions can also be changed live over USB serial with
+  `speed N`, `swap`, `invx`, `invy` (115200 baud), and are remembered. The tuning constants
+  (dead zone, smoothing, gain curve) are at the top of `src/air_mouse.cpp`.
+- **Battery**: the power settings (processor speed with the screen off, Bluetooth transmit
+  power and connection timing) are at the top of `src/power.cpp` and `src/ble_hid.cpp`.
 - **Buttons / pins**: `src/board_pins.h`.
 
 ### Checking a change without the board in your hand

@@ -67,6 +67,18 @@ static const int MAX_KNOWN = CONFIG_BT_NIMBLE_MAX_BONDS;
 static const int MAX_CONNS = CONFIG_BT_NIMBLE_MAX_CONNECTIONS;
 static const uint32_t PAIRING_MS = 60000;
 
+// ---- Power ----
+// Transmit power: +3 dBm reaches across a living room; the maximum (+9) costs more.
+static const esp_power_level_t TX_POWER = ESP_PWR_LVL_P3;
+// Connection timing asked of the computer once connected: a short interval (7.5-15 ms)
+// so input goes out at once, plus "peripheral latency": with nothing to send, the
+// remote may skip up to 30 slots in a row (~0.45 s), so its radio mostly sleeps.
+static const uint16_t CONN_MIN_ITVL = 6;    // x 1.25 ms
+static const uint16_t CONN_MAX_ITVL = 12;   // x 1.25 ms
+static const uint16_t CONN_LATENCY = 30;    // slots it may skip
+static const uint16_t CONN_TIMEOUT = 500;   // x 10 ms: link lost after 5 s of silence
+static const uint32_t CONN_ASK_AFTER_MS = 2000;  // let the computer finish setting up first
+
 struct Known {
   NimBLEAddress addr;
   uint8_t num;
@@ -91,6 +103,10 @@ static volatile bool s_new_bond = false;
 static NimBLEAddress s_new_addr;
 static volatile uint32_t s_version = 1;
 static NimBLEServer *s_server;
+static uint16_t s_ask_handle = BLE_HS_CONN_HANDLE_NONE;  // connection to ask for low-power timing
+static uint32_t s_ask_at = 0;
+static uint8_t s_ask_step = 0;  // 1 = ask at s_ask_at, 2 = report what was agreed at s_ask_at
+static void conn_timing_loop();
 
 static int known_index(const NimBLEAddress &a) {  // call under s_mux
   for (int i = 0; i < s_nknown; i++)
@@ -286,6 +302,7 @@ void ble_hid_loop() {
     Serial.println("[ble] pairing mode timed out");
     bt_pair_cancel();
   }
+  conn_timing_loop();
   if (!s_dirty) return;
   s_dirty = false;
   bool readvertise = false;
@@ -338,11 +355,41 @@ void ble_hid_loop() {
   if (readvertise) apply_advertising();
   else if (changed && active != BLE_HS_CONN_HANDLE_NONE) NimBLEDevice::getAdvertising()->stop();
   if (changed || readvertise) s_version++;
+  if (changed && active != BLE_HS_CONN_HANDLE_NONE) {
+    s_ask_handle = active;
+    s_ask_at = millis() + CONN_ASK_AFTER_MS;
+    s_ask_step = 1;
+  }
+}
+
+static void print_conn_timing(uint16_t handle, const char *prefix) {
+  ble_gap_conn_desc d;
+  if (ble_gap_conn_find(handle, &d) != 0) return;
+  Serial.printf("%sinterval %.2f ms, latency %d, timeout %d ms\n", prefix, d.conn_itvl * 1.25f,
+                d.conn_latency, d.supervision_timeout * 10);
+}
+
+// Asks the computer in use for the low-power connection timing, then logs what it chose.
+static void conn_timing_loop() {
+  if (!s_ask_step || (int32_t)(millis() - s_ask_at) < 0) return;
+  if (s_ask_handle != s_active) {
+    s_ask_step = 0;
+    return;
+  }
+  if (s_ask_step == 1) {
+    print_conn_timing(s_ask_handle, "[ble] connection timing was ");
+    s_server->updateConnParams(s_ask_handle, CONN_MIN_ITVL, CONN_MAX_ITVL, CONN_LATENCY, CONN_TIMEOUT);
+    s_ask_step = 2;
+    s_ask_at = millis() + 3000;
+  } else {
+    print_conn_timing(s_ask_handle, "[ble] connection timing now ");
+    s_ask_step = 0;
+  }
 }
 
 void ble_hid_begin(const char *name) {
   NimBLEDevice::init(name);
-  NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+  NimBLEDevice::setPower(TX_POWER);
   // Bonding + secure connections, "just works" pairing (no PIN on the remote)
   NimBLEDevice::setSecurityAuth(true, false, true);
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
@@ -374,6 +421,13 @@ void ble_hid_begin(const char *name) {
 }
 
 bool ble_hid_connected() { return connected; }
+
+void ble_hid_prepare_sleep() {
+  s_server->advertiseOnDisconnect(false);  // or the computer reconnects at once
+  NimBLEDevice::getAdvertising()->stop();
+  disconnect_others(0);
+  delay(200);  // let the disconnects go out
+}
 
 // ---- For the Bluetooth panel ----
 int bt_list(BtComputer *out, int max) {
@@ -417,6 +471,8 @@ void bt_print() {
   int n = s_nknown;
   memcpy(k, s_known, sizeof(Known) * n);
   int nconn = s_nconn;
+  Conn conns[MAX_CONNS];
+  memcpy(conns, s_conns, sizeof(Conn) * nconn);
   portEXIT_CRITICAL(&s_mux);
   for (int i = 0; i < n; i++)
     Serial.printf("[bt]   Computer %d = %s%s\n", k[i].num, k[i].addr.toString().c_str(), k[i].num == s_sel ? " (selected)" : "");
@@ -424,6 +480,10 @@ void bt_print() {
   for (size_t i = 0; i < NimBLEDevice::getWhiteListCount(); i++)
     Serial.printf(" %s", NimBLEDevice::getWhiteListAddress(i).toString().c_str());
   Serial.println();
+  for (int i = 0; i < nconn; i++) {
+    Serial.printf("[bt]   %s: ", conns[i].id.toString().c_str());
+    print_conn_timing(conns[i].handle, "");
+  }
 }
 uint8_t bt_active() { return connected ? s_active_num : 0; }
 

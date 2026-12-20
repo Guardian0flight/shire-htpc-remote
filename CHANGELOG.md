@@ -8,6 +8,24 @@ new fix number only fixes things.
 
 ## [Unreleased]
 
+### Added
+- **Pointer calibration.** **Workshop → Pointer** walks you through holding still,
+  tilting the tip up and down, and turning it left, so pointing works however the motion
+  chip sits on the board. Fixes a remote that moves left and right but not up and down.
+  A board that has never been calibrated offers it the first time Air is switched on.
+- **Deep rest.** After 20 minutes with no touch, no switch and no movement, the remote
+  sleeps deeply. A touch or any switch wakes it in a few seconds, back on the same page.
+  The time is `REST_AFTER_MIN` in `ui_config.h` (0 turns it off).
+- **Battery log**: the serial command `batlog` shows the battery voltage every 5 minutes
+  for about a week, to see how fast it drains. `rest` shows what keeps the remote awake.
+
+### Changed
+- **Longer battery life.** Bluetooth now skips idle message slots while still sending
+  clicks and movement at once, and uses less transmit power (+3 dBm instead of +9).
+  With the screen off, the screen panel sleeps and the processor slows down.
+- The Workshop page has two rows of buttons: **Bluetooth** and **Pointer**, then
+  **Theme**.
+
 ## [1.2.0] - 2026-12-16
 
 ### Added

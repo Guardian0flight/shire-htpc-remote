@@ -10,6 +10,7 @@
 #include "air_mouse.h"
 #include "display.h"
 #include "ui_bluetooth.h"
+#include "ui_pointer.h"
 #include <Arduino.h>
 
 static const int PAGE_COUNT = 4;
@@ -352,6 +353,7 @@ bool ui_set_palette(const UiPalette *pal) {
   if (wrap_img || pending_wrap_page >= 0) return false;
   int page = current_page();
   bt_panel_close();
+  ptr_panel_close();
   ui_pal = pal;
   lv_obj_del(tileview);
   lv_obj_del(dots);
@@ -398,6 +400,7 @@ void ui_poll() {
   page_macros_poll();
   page_workshop_poll();
   bt_panel_poll();
+  ptr_panel_poll();
 }
 
 void ui_refresh_speed() { lv_label_set_text_fmt(lbl_speed, "Speed %d", air_get_config().speed); }

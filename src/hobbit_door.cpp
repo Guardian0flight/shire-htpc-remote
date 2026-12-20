@@ -339,6 +339,7 @@ static void close_canvas() {
 }
 
 static void play(Frame (*at)(uint32_t)) {
+  display_take_over();
   if (!open_canvas()) return;
   uint32_t start = millis(), frames = 0;
   for (;;) {

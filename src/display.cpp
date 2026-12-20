@@ -20,6 +20,11 @@ static lv_disp_drv_t disp_drv;
 static lv_indev_drv_t indev_drv;
 
 static bool s_touch_ok = false;
+static volatile bool s_panel_asleep = false;  // panel in its sleep mode: nothing is sent to it
+static bool s_redraw_pending = false;          // woken: backlight waits until LVGL has redrawn
+static uint8_t s_pending_level = 0;
+static uint32_t s_redraw_since = 0;
+static uint32_t s_swallow_until = 0;           // a finger seen before this (millis) only woke the remote
 static bool s_pressed = false;
 static int16_t s_x = 0, s_y = 0;
 
@@ -38,14 +43,26 @@ static bool cst816_begin() {
   digitalWrite(TP_RST, LOW);
   delay(10);
   digitalWrite(TP_RST, HIGH);
-  delay(60);
-  {
+  // It needs a moment after reset; once in a while (just after flashing) a bit longer
+  bool found = false;
+  for (int attempt = 0; attempt < 5 && !found; attempt++) {
+    delay(attempt ? 100 : 60);
     I2CLock lock;
     Wire.beginTransmission(CST816_ADDR);
-    if (Wire.endTransmission() != 0) return false;
+    found = Wire.endTransmission() == 0;
   }
+  if (!found) return false;
   cst816_write(0xFE, 0x01);  // DisAutoSleep: keep answering on I2C
   return true;
+}
+
+void display_touch_prepare_wake() {
+  if (!s_touch_ok) return;
+  // Let the touch chip doze on its own, and pulse its INT line (20 ms) when touched:
+  // that line can wake the processor from deep sleep.
+  cst816_write(0xFA, 0x60);  // IrqCtl: pulse on touch and on change
+  cst816_write(0xED, 200);   // IrqPluseWidth, 0.1 ms units
+  cst816_write(0xFE, 0x00);  // allow auto sleep
 }
 
 // Reads finger count + first point. Returns false if no finger.
@@ -72,6 +89,10 @@ void display_push(int x, int y, int w, int h, const uint16_t *pixels) {
 }
 
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p) {
+  if (s_panel_asleep) {  // nothing to show it on; the whole screen is redrawn on wake
+    lv_disp_flush_ready(drv);
+    return;
+  }
   uint32_t w = area->x2 - area->x1 + 1;
   uint32_t h = area->y2 - area->y1 + 1;
   gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t *)&color_p->full, w, h);
@@ -84,6 +105,7 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *colo
 // the touch chip every 10 ms on its own and keeps the true path of the finger; LVGL's
 // read callback takes the latest point from it, and swipes are judged on the full path.
 static const uint32_t TOUCH_PERIOD_MS = 10;
+static const uint32_t TOUCH_PERIOD_OFF_MS = 40;
 static lv_indev_t *s_indev;
 static void (*s_on_press)();
 static bool (*s_is_page_swipe)(const TouchSwipe &, lv_obj_t *, lv_obj_t *);
@@ -156,7 +178,8 @@ static void touch_task(void *) {
     }
     s_finger.touched = touched;
     portEXIT_CRITICAL(&s_touch_mux);
-    vTaskDelayUntil(&wake, pdMS_TO_TICKS(TOUCH_PERIOD_MS));
+    // Screen off: a slower look is enough to notice the touch that wakes it
+    vTaskDelayUntil(&wake, pdMS_TO_TICKS(s_panel_asleep ? TOUCH_PERIOD_OFF_MS : TOUCH_PERIOD_MS));
   }
 }
 
@@ -173,6 +196,10 @@ static void touch_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
   if (new_press && s_pressed) touched = false;  // lifted and touched again unseen: lift first
   int16_t x = f.x, y = f.y;
 
+  if (s_swallow_until) {  // the finger that woke the remote: ignore it until it lifts
+    if (touched) waking = true;
+    if (touched || (int32_t)(millis() - s_swallow_until) >= 0) s_swallow_until = 0;
+  }
   if (touched && (waking || power_screen_off())) {
     if (!waking) power_wake();
     waking = true;
@@ -213,7 +240,55 @@ static void touch_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
   }
 }
 
-void display_set_brightness(uint8_t level) { ledcWrite(BL_CHANNEL, level); }
+void display_set_brightness(uint8_t level) {
+  if (s_redraw_pending && level) {  // just woken: light up once the new picture is on
+    s_pending_level = level;
+    return;
+  }
+  ledcWrite(BL_CHANNEL, level);
+}
+
+void display_panel_sleep(bool sleep) {
+  if (sleep == s_panel_asleep) return;
+  if (sleep) {
+    ledcWrite(BL_CHANNEL, 0);
+    s_redraw_pending = false;
+    s_panel_asleep = true;
+    gfx->displayOff();  // sleep-in: the panel keeps its picture but stops refreshing it
+  } else {
+    gfx->displayOn();  // sleep-out (waits the 120 ms the panel needs)
+    s_panel_asleep = false;
+    // Things may have changed while it was dark (nothing was drawn): redraw everything
+    // before the backlight comes on
+    lv_obj_invalidate(lv_scr_act());
+    lv_obj_invalidate(lv_layer_top());
+    s_redraw_pending = true;
+    s_pending_level = 0;
+    s_redraw_since = millis();
+  }
+}
+
+bool display_panel_asleep() { return s_panel_asleep; }
+
+void display_take_over() {
+  if (s_panel_asleep) {
+    gfx->displayOn();
+    s_panel_asleep = false;
+    lv_obj_invalidate(lv_scr_act());  // for when LVGL gets the screen back
+  }
+  s_redraw_pending = false;  // the caller sets the backlight itself
+  if (getCpuFrequencyMhz() < 240) setCpuFrequencyMhz(240);
+}
+
+void display_swallow_touch() { s_swallow_until = millis() + 1500; }
+
+void display_light_when_drawn(uint8_t level) {
+  ledcWrite(BL_CHANNEL, 0);
+  lv_obj_invalidate(lv_scr_act());
+  s_redraw_pending = true;
+  s_pending_level = level;
+  s_redraw_since = millis();
+}
 
 bool display_begin() {
   ledcSetup(BL_CHANNEL, 5000, 8);
@@ -261,6 +336,13 @@ bool display_begin() {
 
 void display_loop() {
   lv_timer_handler();
+  if (s_redraw_pending) {
+    lv_disp_t *disp = lv_disp_get_default();
+    if ((disp && disp->inv_p == 0) || millis() - s_redraw_since > 500) {
+      s_redraw_pending = false;
+      if (s_pending_level) ledcWrite(BL_CHANNEL, s_pending_level);
+    }
+  }
   if (s_turn_pending) {  // LVGL has now handled the lift-off (and started its own snap)
     s_turn_pending = false;
     if (s_turn_page) s_turn_page();

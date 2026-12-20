@@ -64,3 +64,5 @@ bool imu_read(ImuSample &s) {
   s.gz = v[5] * GYR_SCALE;
   return true;
 }
+
+void imu_sleep() { wr(REG_CTRL7, 0x00); }

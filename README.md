@@ -14,7 +14,11 @@ the code by hand ([more below](#how-it-was-made)).
   switches and an Air on/off button
 - **D-pad page**: swipe for arrow keys, tap for Enter, plus Back and Menu
 - **Macros page**: one-tap shortcuts and media keys, edited from your phone over Wi-Fi
-- **Workshop page**: Wi-Fi setup and PIN, the Bluetooth panel and the theme switch
+- **Workshop page**: Wi-Fi setup and PIN, the Bluetooth panel, pointer calibration and
+  the theme switch
+- **Pointer calibration**: a short guided tilt-and-turn, so pointing works on any board
+- **Battery saving**: low-power Bluetooth, a sleeping screen panel, and a deep rest after
+  20 minutes unused (a touch or any switch wakes it)
 - **Light and dark themes**: Shire greens or dark Mirkwood, one tap on the Workshop page
 - **Several computers**: pair up to four and switch between them on the screen; only the
   one you pick can connect

@@ -45,12 +45,18 @@
 #define LABEL_COMPUTER     "Computer"           // paired computers: "Computer 1", "Computer 2"...
 #define LABEL_PAIR_NEW     "Pair new"
 #define LABEL_DONE         "Done"
+#define LABEL_POINTER      "Pointer"            // Workshop page: opens the pointer calibration
+#define TITLE_POINTER      "Pointer"            // the pointer calibration screen
 
 // ---- Screen brightness and sleep --------------------------------------------
 #define SCREEN_BRIGHTNESS  200                  // 0-255 normal brightness
 #define SCREEN_DIM_LEVEL   35                   // 0-255 brightness once dimmed
 #define SCREEN_DIM_AFTER_S 30                   // seconds without a touch before dimming
 #define SCREEN_OFF_AFTER_S 90                   // seconds without a touch before the screen turns off
+// Deep rest: after this many minutes with no touch, no switch and no movement, the remote
+// sleeps deeply to save the battery (a touch or any switch wakes it in a few seconds).
+// 0 = never.
+#define REST_AFTER_MIN     20
 
 // ---- Feel ---------------------------------------------------------------------
 #define PAGE_WRAP_SLIDE_MS 280                  // slide time when swiping past the last page

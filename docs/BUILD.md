@@ -245,11 +245,33 @@ The screen has four pages; swipe left or right to move between them (it wraps ar
 - **Air Mouse**: press the **Air** switch (or the on-screen button), hold the remote still
   for a moment while it says *Hold still...*, then point and tilt to move the pointer.
   The round doors and the side switches click; hold to drag. **−/+** set the speed.
+  The first time, the remote walks you through a short **pointer calibration** (below).
 - **D-pad**: swipe on the pad for arrow keys (hold for repeat), tap for Enter. **Back**
   sends Esc and **Menu** opens context menus.
 - **Macros**: one tap for media keys and shortcuts.
 - **Workshop**: Wi-Fi for editing macros from your phone; **Bluetooth** to pair, switch or
-  forget computers (section 6); **Theme** to switch between light and dark.
+  forget computers (section 6); **Pointer** to calibrate the pointer; **Theme** to switch
+  between light and dark.
+
+**Pointer calibration**
+
+The motion chip doesn't sit the same way on every board, so the remote learns which way
+its tip tilts and turns. Open **Workshop → Pointer** (it also opens by itself the first
+time you switch Air on) and follow the screen: hold still, tilt the tip up, tilt it down,
+then turn it left. Move about a quarter turn each time and pause for a moment. It saves
+the result when it finishes. Cancel keeps the old settings.
+
+**Battery**
+
+- With the screen off the remote slows down and sleeps between Bluetooth messages, so it
+  still points and clicks at once.
+- After 20 minutes with no touch, no switch and no movement it goes into **deep rest**.
+  A touch or any switch wakes it in a few seconds, back where you left it. The time is
+  `REST_AFTER_MIN` in `src/ui_config.h`.
+- To charge faster, switch it off (hold **PWR**) while it is plugged in.
+- The battery charges at a rate set by the board's charger chip, so a large battery takes
+  a few hours. Right after charging, the percentage drops quickly at first; that's the
+  voltage settling, not the battery draining.
 
 **Editing macros from your phone**
 
@@ -276,13 +298,17 @@ pio device monitor --dtr 1 --rts 0
 | Command | Does |
 |---|---|
 | `speed N` | Air-mouse speed, 1 to 9 (5 is normal) |
-| `swap`, `invx`, `invy` | Swap the axes or reverse a direction, if the pointer moves the wrong way |
+| `calibrate` | Open the pointer calibration (same as **Workshop → Pointer**) |
+| `swap`, `invx`, `invy` | Swap the axes or reverse a direction by hand |
+| `cfg` | Show the speed and pointer settings |
 | `btn` | Show the state of each switch (for checking wiring) |
 | `theme light` / `theme dark` | Same as the Theme button |
 | `bt` | List the paired computers and which one is in use |
 | `macros`, `macros reset` | Show the macros, or go back to the default set |
 | `wifi on` / `wifi off` | Same as the Workshop button |
 | `version` | Show the firmware version |
+| `rest` | Show when deep rest will start, and what's keeping the remote awake |
+| `batlog`, `batlog clear` | Show the battery log (voltage every 5 minutes, plus deep rest and wake-ups, for about a week), or empty it |
 
 Settings you change this way are remembered. Every few seconds the monitor also prints a
 `[status]` line with the connection, battery and screen state.
@@ -296,7 +322,8 @@ Settings you change this way are remembered. Every few seconds the monitor also 
 | Screen stays black after an upload | Press **RST** once. |
 | Linux: *permission denied* on `/dev/ttyACM0` | Add yourself to `dialout` or `uucp` (section 2) and log out and back in. |
 | Pointer drifts | Turn Air off and on again and keep the remote still while it says *Hold still...*. |
-| Pointer moves the wrong way | `swap`, `invx` or `invy` (section 10). |
+| Pointer moves the wrong way, or only left/right | Run **Workshop → Pointer** (section 9). |
+| Battery runs down fast | Type `batlog` in the serial monitor to see how fast the voltage drops, and `rest` to see what keeps the remote from resting. |
 | Computer doesn't see the remote | If the remote is already paired with another computer, open **Workshop → Bluetooth → Pair new** first. Remove any old **Shire Air Mouse** entry from the computer's Bluetooth list and pair again. |
 | Remote won't connect to a computer it was paired with | Open **Workshop → Bluetooth** and tap that computer: only the selected one can connect. |
 | A computer that was paired before won't pair again | On the remote, hold its entry in **Workshop → Bluetooth** to forget it, then pair it with **Pair new**. |

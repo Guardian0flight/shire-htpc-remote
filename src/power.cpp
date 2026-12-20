@@ -6,8 +6,15 @@
 #include <lvgl.h>
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#include <driver/gpio.h>
 #include "ui_theme.h"
 #include "ui_config.h"
+#include "ui.h"
+#include "air_mouse.h"
+#include "imu.h"
+#include "ble_hid.h"
+#include "web_config.h"
+#include "batlog.h"
 
 // ---- Tuning ----
 // Brightness and sleep timings: see ui_config.h
@@ -21,9 +28,24 @@ static const uint32_t PWR_HOLD_MS = 2000;   // hold PWR this long to switch off
 static int s_pwr_idle = -1;
 static inline bool pwr_pressed(int level) { return s_pwr_idle >= 0 && level != s_pwr_idle; }
 
+static uint32_t s_rest_after_ms = REST_AFTER_MIN * 60000UL;  // serial "rest after N" shortens it for testing
+static const uint32_t CPU_MHZ_ON = 240;   // screen on: smooth page slides
+static const uint32_t CPU_MHZ_OFF = 80;   // screen off: plenty for pointing and Bluetooth
+
 enum ScreenState { SCREEN_ON, SCREEN_DIM, SCREEN_OFF };
 static ScreenState s_state = SCREEN_ON;
 static volatile uint32_t s_last_activity = 0;
+static uint32_t s_last_busy = 0;  // serial commands etc.: not idle, screen left alone
+
+// Kept in RTC memory through deep rest (lost when the power is cut)
+static const uint32_t REST_MAGIC = 0x5E5717A1;
+RTC_DATA_ATTR static struct {
+  uint32_t magic;  // REST_MAGIC: the remote went into deep rest (not switched off)
+  int8_t page;
+  bool air;
+} s_rest;
+static bool s_woke = false;
+static const char *s_wake_reason = "";
 static float s_volts = 0;
 
 // ---------------- Battery ----------------
@@ -57,7 +79,16 @@ bool battery_low() { return battery_percent() < 10; }
 // ---------------- Screen ----------------
 static void set_state(ScreenState st) {
   if (st == s_state) return;
+  ScreenState was = s_state;
   s_state = st;
+  if (st == SCREEN_OFF) {
+    display_panel_sleep(true);
+    setCpuFrequencyMhz(CPU_MHZ_OFF);
+    Serial.println("[pwr] screen off: resting");
+  } else if (was == SCREEN_OFF) {
+    setCpuFrequencyMhz(CPU_MHZ_ON);
+    display_panel_sleep(false);
+  }
   display_set_brightness(st == SCREEN_ON ? BRIGHT : st == SCREEN_DIM ? DIM : 0);
 }
 
@@ -116,6 +147,129 @@ static void switch_off() {
   esp_deep_sleep_start();
 }
 
+// ---------------- Deep rest ----------------
+// The remote stays switched on (SYS_EN held high) but the processor sleeps; a switch, the
+// BOOT button or a touch (the touch chip's INT line) wakes it, and it starts up again
+// without the door animation, back on the page and Air state it had.
+static const gpio_num_t WAKE_SWITCHES[] = {(gpio_num_t)BTN_LEFT, (gpio_num_t)BTN_RIGHT, (gpio_num_t)BTN_AIR,
+                                           (gpio_num_t)BOOT_BTN};
+
+static void deep_rest(uint32_t wake_after_s) {
+  for (gpio_num_t p : WAKE_SWITCHES) {
+    if (digitalRead(p) == LOW) {  // held down: it would wake straight away
+      Serial.printf("[pwr] not resting: GPIO%d is pressed\n", p);
+      s_last_busy = millis();
+      return;
+    }
+  }
+  Serial.printf("[pwr] deep rest%s\n", wake_after_s ? " (timer wake for testing)" : "");
+  batlog_event("rest");
+  s_rest.magic = REST_MAGIC;
+  s_rest.page = ui_current_page();
+  s_rest.air = air_enabled();
+  air_save_for_rest();
+  ble_hid_prepare_sleep();  // say goodbye to the computer rather than vanish
+  display_set_brightness(0);
+  display_panel_sleep(true);
+  display_touch_prepare_wake();
+  imu_sleep();
+  delay(150);
+  bool touch_wake = touch_ok() && digitalRead(TP_INT) == HIGH;
+
+  // Keep the power on and the backlight off while asleep
+  ledcDetachPin(LCD_BL);
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, LOW);
+  gpio_hold_en((gpio_num_t)LCD_BL);
+  gpio_hold_en((gpio_num_t)SYS_EN);
+  gpio_deep_sleep_hold_en();
+
+  uint64_t mask = 0;
+  for (gpio_num_t p : WAKE_SWITCHES) {
+    rtc_gpio_pullup_en(p);
+    rtc_gpio_pulldown_dis(p);
+    mask |= 1ULL << p;
+  }
+  if (touch_wake) {
+    rtc_gpio_pullup_en((gpio_num_t)TP_INT);
+    rtc_gpio_pulldown_dis((gpio_num_t)TP_INT);
+    mask |= 1ULL << TP_INT;
+  } else {
+    Serial.println("[pwr] touch can't wake it this time (INT line busy): use a switch");
+  }
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+  esp_sleep_enable_ext1_wakeup(mask, ESP_EXT1_WAKEUP_ANY_LOW);
+  if (wake_after_s) esp_sleep_enable_timer_wakeup((uint64_t)wake_after_s * 1000000ULL);
+  Serial.flush();
+  esp_deep_sleep_start();
+}
+
+void power_rest_now(uint32_t wake_after_s) { deep_rest(wake_after_s); }
+
+void power_keep_awake() { s_last_busy = millis(); }
+
+static uint32_t s_test_wake_s = 0;  // set by "rest after": wake on a timer too, for testing
+void power_set_rest_after(uint32_t secs) {
+  s_rest_after_ms = secs * 1000UL;
+  s_test_wake_s = 15;
+}
+
+// Why it isn't resting yet ("" = it may rest now)
+static const char *rest_blocker(uint32_t now) {
+  if (!s_rest_after_ms) return "deep rest is off (REST_AFTER_MIN 0)";
+  if (s_state != SCREEN_OFF) return "screen on";
+  if (now - s_last_activity < s_rest_after_ms) return "touched or clicked recently";
+  if (now - s_last_busy < s_rest_after_ms) return "serial command recently";
+  if (now - air_last_motion_ms() < s_rest_after_ms) return "moved recently";
+  if (web_enabled()) return "Wi-Fi is on";
+  if (bt_pair_seconds_left()) return "pairing mode";
+  return "";
+}
+
+void power_print_rest() {
+  uint32_t now = millis();
+  uint32_t last = s_last_activity;
+  if ((int32_t)(s_last_busy - last) > 0) last = s_last_busy;
+  if ((int32_t)(air_last_motion_ms() - last) > 0) last = air_last_motion_ms();
+  const char *why = rest_blocker(now);
+  uint32_t idle_s = (now - last) / 1000;
+  Serial.printf("[pwr] deep rest after %lu s idle; idle for %lu s; %s. Screen %s, panel %s, CPU %lu MHz\n",
+                (unsigned long)(s_rest_after_ms / 1000), (unsigned long)idle_s, *why ? why : "due now",
+                s_state == SCREEN_ON ? "on" : s_state == SCREEN_DIM ? "dim" : "off",
+                display_panel_asleep() ? "asleep" : "awake", (unsigned long)getCpuFrequencyMhz());
+}
+
+bool power_early_begin() {
+  // On battery the board only stays powered while SYS_EN is high
+  pinMode(SYS_EN, OUTPUT);
+  digitalWrite(SYS_EN, HIGH);
+  gpio_hold_dis((gpio_num_t)SYS_EN);  // held high through deep rest
+  gpio_hold_dis((gpio_num_t)LCD_BL);
+  gpio_deep_sleep_hold_dis();
+  esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+  s_woke = s_rest.magic == REST_MAGIC && (cause == ESP_SLEEP_WAKEUP_EXT1 || cause == ESP_SLEEP_WAKEUP_TIMER);
+  if (s_woke) {
+    uint64_t pins = cause == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
+    s_wake_reason = cause == ESP_SLEEP_WAKEUP_TIMER ? "timer"
+                    : (pins & (1ULL << TP_INT))  ? "touch"
+                                                 : "switch";
+  }
+  s_rest.magic = 0;
+  return s_woke;
+}
+
+void power_resume() {
+  if (!s_woke) return;
+  Serial.printf("[pwr] woke from deep rest (%s): page %d, Air %s\n", s_wake_reason, s_rest.page,
+                s_rest.air ? "on" : "off");
+  char what[24];
+  snprintf(what, sizeof(what), "wake (%s)", s_wake_reason);
+  batlog_event(what);
+  if (s_rest.page >= 0) ui_show_page(s_rest.page);
+  if (s_rest.air) air_set_enabled(true);
+  if (!strcmp(s_wake_reason, "touch")) display_swallow_touch();  // that finger only wakes it
+}
+
 // ---------------- Main ----------------
 void power_begin() {
   pinMode(SYS_OUT, INPUT_PULLUP);
@@ -140,6 +294,13 @@ void power_loop() {
   uint32_t idle = now - s_last_activity;
   if (idle > OFF_AFTER_MS) set_state(SCREEN_OFF);
   else if (idle > DIM_AFTER_MS && s_state == SCREEN_ON) set_state(SCREEN_DIM);
+
+  // Deep rest
+  static uint32_t last_rest_check = 0;
+  if (now - last_rest_check > 1000) {
+    last_rest_check = now;
+    if (!*rest_blocker(now)) deep_rest(s_test_wake_s);
+  }
 
   // PWR button: short press = screen on/off; hold 2 s then release = switch off
   static int last_level = -1;

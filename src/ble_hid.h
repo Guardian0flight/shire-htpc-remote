@@ -9,6 +9,7 @@
 void ble_hid_begin(const char *name);
 void ble_hid_loop();       // call from loop(): pairing timeout and switching computers
 bool ble_hid_connected();  // the selected computer is connected and gets input
+void ble_hid_prepare_sleep();  // before deep rest: stop advertising, disconnect politely
 
 // Paired computers, numbered 1, 2, ... (a computer keeps its number while it stays paired).
 // Only the selected one may connect; others nearby can't take over the remote.

@@ -1,4 +1,4 @@
-// Air Mouse - Step 8: power saving (screen sleep, PWR button, battery curve).
+// Shire Air Mouse: start-up, the main loop and the serial commands.
 #include <Arduino.h>
 #include <Wire.h>
 #include "board_pins.h"
@@ -16,6 +16,8 @@
 #include "ui_config.h"
 #include "theme.h"
 #include "ui_bluetooth.h"
+#include "ui_pointer.h"
+#include "batlog.h"
 
 // Firmware version: release builds set it from the Git tag (-DFW_VERSION=\"v1.0.0\").
 #ifndef FW_VERSION
@@ -67,8 +69,7 @@ static void poll_serial() {
       air_set_config(cfg);
       ui_refresh_speed();
     } else if (line == "swap") {
-      cfg.right_is_y = !cfg.right_is_y;
-      air_set_config(cfg);
+      air_swap_axis();
     } else if (line == "invx") {
       cfg.invert_x = !cfg.invert_x;
       air_set_config(cfg);
@@ -132,19 +133,40 @@ static void poll_serial() {
     } else if (line == "btn") {
       buttons_print_state();
     } else if (line == "cfg") {
-      Serial.printf("[cfg] speed=%d right_is_y=%d invert_x=%d invert_y=%d\n", cfg.speed,
-                    cfg.right_is_y, cfg.invert_x, cfg.invert_y);
+      air_print_config();
+    } else if (line == "calibrate") {
+      ptr_panel_open();
+    } else if (line.startsWith("gyro ")) {  // test hook: "gyro x y z ms" pretend rotation
+      float x = 0, y = 0, z = 0;
+      int ms = 0;
+      if (sscanf(line.c_str() + 5, "%f %f %f %d", &x, &y, &z, &ms) == 4) air_fake_rotation(x, y, z, ms);
+    } else if (line == "calibrate reset") {
+      air_forget_pointer();
+    } else if (line == "screen off") {
+      power_screen_sleep();
+    } else if (line == "rest") {
+      power_print_rest();
+    } else if (line.startsWith("rest after ")) {  // testing: deep rest after N s idle, until restart
+      power_set_rest_after(line.substring(11).toInt());
+      power_print_rest();
+    } else if (line.startsWith("rest now")) {  // "rest now [s]": deep rest, timer wake after s (default 15)
+      int secs = line.length() > 9 ? line.substring(9).toInt() : 15;
+      power_rest_now(secs < 0 ? 0 : secs);
+    } else if (line == "batlog") {
+      batlog_print();
+    } else if (line == "batlog clear") {
+      batlog_clear();
     } else {
-      Serial.println("commands: speed <1-9> | swap | invx | invy | air | cfg | btn | macros | run <n> | macros reset | wifi on|off | page <0-3> | shot | theme light|dark | bt | tap x y | hold x y ms | swipe x0 y0 x1 y1 ms");
+      Serial.println("commands: speed <1-9> | swap | invx | invy | calibrate [reset] | gyro x y z ms | air | cfg | btn | macros | run <n> | macros reset | wifi on|off | page <0-3> | shot | theme light|dark | bt | screen off | rest | rest after <s> | rest now [s] | batlog [clear] | tap x y | hold x y ms | swipe x0 y0 x1 y1 ms");
     }
+    power_keep_awake();
     line = "";
   }
 }
 
 void setup() {
-  // Keep the board powered when running from battery
-  pinMode(SYS_EN, OUTPUT);
-  digitalWrite(SYS_EN, HIGH);
+  // Keep the board powered when running from battery (and see if it woke from deep rest)
+  bool woke = power_early_begin();
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
 
@@ -163,11 +185,18 @@ void setup() {
   ble_hid_begin(DEVICE_NAME);
   if (imu_ok) air_begin();
   macros_begin();
+  batlog_begin();
+  if (!woke) batlog_event("switched on");
   web_begin();
   theme_begin();  // picks the light or dark palette before the screen is built
   ui_build();
   buttons_begin();
-  door_intro_play();
+  if (woke) {
+    power_resume();  // back to where it was; light up once the screen is drawn
+    display_light_when_drawn(SCREEN_BRIGHTNESS);
+  } else {
+    door_intro_play();
+  }
   power_activity();
 }
 
@@ -183,6 +212,7 @@ void loop() {
   theme_loop();
   ble_hid_loop();
   power_loop();
+  batlog_loop();
   display_loop();
-  delay(5);
+  delay(power_screen_off() ? 20 : 5);  // screen off: wake less often
 }
