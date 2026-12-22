@@ -17,9 +17,10 @@ Step-by-step instructions and a command-line alternative:
 ### Before you flash
 - **Board**: Waveshare ESP32-S3-Touch-LCD-1.69 with 8 MB PSRAM (current boards). Early
   boards without PSRAM use different power pins: build from source with `BOARD_REV_OLD 1`.
-- Flashing this image **resets saved settings**: air-mouse speed, theme, saved Wi-Fi
-  and Bluetooth pairings. Remove the old "Shire Air Mouse" from your computer's Bluetooth list and pair
-  again. Your macros are kept.
+- Flashing this image **resets saved settings**: air-mouse speed, pointer calibration,
+  theme, saved Wi-Fi and Bluetooth pairings. Remove the old "Shire Air Mouse" from your
+  computer's Bluetooth list and pair again, and run **Workshop → Pointer** (it offers itself
+  the first time you switch Air on). Your macros are kept.
 
 ### Licenses
 The project is MIT-licensed. The firmware includes open-source libraries under their own
